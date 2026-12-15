@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>컴시간 워치</title>
+<style>
+  :root { --fg:#f2f2f2; --dim:#9a9a9a; --line:#2a2a2a; --acc:#4fc3f7; --chg:#ffe066; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { background:#000; color:var(--fg); font-family:-apple-system,"Samsung One","Noto Sans KR",sans-serif; }
+  body { font-size:max(14px, 5.2vw); line-height:1.25; padding:9vw 10vw 22vw; -webkit-tap-highlight-color:transparent; }
+  button, select { font:inherit; color:inherit; background:#1c1c1c; border:0; border-radius:999px; }
+  header { text-align:center; margin-bottom:3vw; }
+  #title { font-size:1.15em; font-weight:700; }
+  #sub { color:var(--dim); font-size:.72em; margin-top:.5vw; }
+  nav { display:flex; justify-content:center; gap:2.5vw; margin:2vw 0 3vw; }
+  nav button { min-width:15vw; padding:1.6vw 3vw; font-size:.85em; }
+  nav button.on { background:var(--acc); color:#000; font-weight:700; }
+  ul { list-style:none; }
+  li.les { display:flex; align-items:center; gap:2.6vw; padding:2.2vw 1vw; border-bottom:1px solid var(--line); }
+  .p { flex:none; width:8.6vw; height:8.6vw; border-radius:50%; background:#262626; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:.85em; }
+  .t { flex:none; color:var(--dim); font-size:.78em; width:12vw; }
+  .c { flex:1; font-weight:700; }
+  .c small { font-weight:400; color:var(--dim); font-size:.75em; margin-left:1vw; }
+  .chg { color:var(--chg); }
+  .chg .p { background:var(--chg); color:#000; }
+  .badge { flex:none; font-size:.62em; font-weight:700; color:#000; background:var(--chg); border-radius:999px; padding:.4vw 1.6vw; }
+  li.now { background:#0d2a36; border-radius:3vw; border-bottom-color:transparent; }
+  li.now .p { background:var(--acc); color:#000; }
+  li.done { opacity:.45; }
+  .none { text-align:center; color:var(--dim); padding:6vw 0; }
+  h3 { font-size:.8em; color:var(--acc); margin:4vw 0 1vw; text-align:center; }
+  li.wk { display:flex; gap:2vw; font-size:.82em; padding:1.2vw 0; border-bottom:1px solid var(--line); }
+  li.wk b { flex:none; width:15vw; color:var(--dim); font-weight:400; }
+  li.wk span { flex:1; }
+  li.wk.today b { color:var(--acc); font-weight:700; }
+  .foot { text-align:center; color:var(--dim); font-size:.65em; margin-top:5vw; }
+  .foot button { margin-top:2vw; padding:1.4vw 4vw; font-size:1em; }
+  #setup { display:none; }
+  #setup.show { display:block; }
+  #setup label { display:block; font-size:.75em; color:var(--dim); margin:3vw 0 1vw; }
+  #setup select { width:100%; padding:2vw 3vw; border-radius:3vw; }
+  #setup .url { font-size:.6em; word-break:break-all; color:var(--fg); background:#151515; padding:2vw; border-radius:2vw; margin-top:1vw; user-select:all; }
+  #setup .ok { display:block; width:100%; margin-top:4vw; padding:2.4vw; background:var(--acc); color:#000; font-weight:700; }
+</style>
+</head>
+<body>
+<div id="main">
+  <header><div id="title">불러오는 중…</div><div id="sub"></div></header>
+  <nav><button id="prev" aria-label="이전 날">◀</button><button id="today">오늘</button><button id="week">2주</button><button id="next" aria-label="다음 날">▶</button></nav>
+  <ul id="list"></ul>
+  <div class="foot"><div id="upd"></div><button id="openSetup">⚙ 설정</button></div>
+</div>
+<div id="setup">
+  <header><div id="title2" style="font-weight:700">설정</div></header>
+  <label for="selT">선생님</label>
+  <select id="selT"></select>
+  <label>캘린더 구독 주소 (폰 구글 캘린더용)</label>
+  <div class="url" id="icsUrl"></div>
+  <button class="ok" id="closeSetup">확인</button>
+</div>
+<script>
+const DATA = 'https://dunk024.github.io/pe-planner/comci/';
+const ICS = location.origin + location.pathname.replace(/[^/]*$/, '') + 'ics/';
+const TIMES = {1:'09:00',2:'09:55',3:'10:50',4:'11:45',5:'13:30',6:'14:25',7:'15:20',8:'16:05'};
+const LESSON = 45, WD = '일월화수목금토';
+const $ = id => document.getElementById(id);
+
+// 설정: 주소 뒤 ?t=권기* 로도 고를 수 있음
+const qs = new URLSearchParams(location.search);
+let school = qs.get('s') || localStorage.getItem('cw_s') || '42407';
+let teacher = qs.get('t') || localStorage.getItem('cw_t') || '권기*';
+localStorage.setItem('cw_s', school); localStorage.setItem('cw_t', teacher);
+
+let data = null, dates = [], idx = 0, weekMode = false;
+
+function kstNow() { return new Date(Date.now() + 9 * 3600e3); } // UTC 기준 함수로 읽으면 한국 시각
+function kstDate() { return kstNow().toISOString().slice(0, 10); }
+function kstMin() { const n = kstNow(); return n.getUTCHours() * 60 + n.getUTCMinutes(); }
+function toMin(hm) { const [h, m] = hm.split(':').map(Number); return h * 60 + m; }
+function label(d) {
+  const dt = new Date(d + 'T00:00:00Z'), m = dt.getUTCMonth() + 1, day = dt.getUTCDate();
+  return `${m}/${day}(${WD[dt.getUTCDay()]})`;
+}
+function rel(d) {
+  const diff = Math.round((new Date(d + 'T00:00:00Z') - new Date(kstDate() + 'T00:00:00Z')) / 864e5);
+  return diff === 0 ? '오늘' : diff === 1 ? '내일' : diff === -1 ? '어제' : '';
+}
+function parse(t) {
+  const m = /^(\d)(\d\d)\s+(.*)$/.exec(t || '');
+  return m ? { cls: `${m[1]}-${+m[2]}`, subj: m[3] } : { cls: '', subj: t || '' };
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function hex(s) { return Array.from(new TextEncoder().encode(s), b => b.toString(16).padStart(2, '0')).join(''); }
+
+function days() { return (data && data.teachers[teacher] && data.teachers[teacher].days) || {}; }
+
+function pickToday() {
+  const t = kstDate();
+  idx = dates.findIndex(d => d >= t);
+  if (idx < 0) idx = dates.length - 1;
+}
+
+function renderDay() {
+  const d = dates[idx];
+  const r = rel(d);
+  $('title').textContent = (r ? r + ' ' : '') + label(d);
+  $('sub').textContent = teacher + ' 선생님';
+  const ls = days()[d] || {};
+  const ps = Object.keys(ls).sort((a, b) => a - b);
+  const isToday = d === kstDate(), now = kstMin();
+  let nowMarked = false;
+  $('list').innerHTML = ps.length ? ps.map(p => {
+    const l = ls[p], { cls, subj } = parse(l.t), st = TIMES[p] || '';
+    let k = l.c ? 'chg' : '';
+    if (isToday && st) {
+      const s = toMin(st), e = s + LESSON;
+      if (now >= e) k += ' done';
+      else if (!nowMarked) { k += ' now'; nowMarked = true; } // 지금 수업이나 다음 수업
+    }
+    return `<li class="les ${k}"><span class="p">${esc(p)}</span><span class="t">${st}</span>` +
+      `<span class="c">${esc(cls || subj)}${cls ? `<small>${esc(subj)}</small>` : ''}</span>` +
+      (l.c ? '<span class="badge">변경</span>' : '') + '</li>';
+  }).join('') : '<li class="none">수업 없음</li>';
+  $('prev').disabled = idx <= 0; $('next').disabled = idx >= dates.length - 1;
+  $('prev').style.opacity = idx <= 0 ? .3 : 1; $('next').style.opacity = idx >= dates.length - 1 ? .3 : 1;
+}
+
+function renderWeek() {
+  $('title').textContent = '2주 시간표';
+  $('sub').textContent = teacher + ' 선생님';
+  const today = kstDate();
+  let html = '', lastWeek = null;
+  dates.forEach(d => {
+    const dt = new Date(d + 'T00:00:00Z');
+    const mon = new Date(dt - ((dt.getUTCDay() + 6) % 7) * 864e5).toISOString().slice(0, 10);
+    if (mon !== lastWeek) {
+      const tmon = new Date(new Date(today + 'T00:00:00Z') - ((new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7) * 864e5).toISOString().slice(0, 10);
+      html += `<h3>${mon === tmon ? '이번 주' : mon > tmon ? '다음 주' : '지난 주'}</h3>`;
+      lastWeek = mon;
+    }
+    const ls = days()[d] || {};
+    const items = Object.keys(ls).sort((a, b) => a - b).map(p => {
+      const { cls, subj } = parse(ls[p].t);
+      const txt = `${p}:${cls || subj}${cls && subj !== '체육' ? ' ' + subj : ''}`;
+      return ls[p].c ? `<span class="chg">${esc(txt)}</span>` : esc(txt);
+    });
+    html += `<li class="wk ${d === today ? 'today' : ''}" data-d="${d}"><b>${label(d)}</b><span>${items.join(' · ') || '-'}</span></li>`;
+  });
+  $('list').innerHTML = html;
+  $('list').querySelectorAll('li.wk').forEach(li => li.onclick = () => { idx = dates.indexOf(li.dataset.d); weekMode = false; render(); });
+}
+
+function render() {
+  if (!data) return;
+  $('week').classList.toggle('on', weekMode);
+  if (!data.teachers[teacher]) {
+    $('title').textContent = '선생님을 골라 주세요';
+    $('list').innerHTML = '<li class="none">⚙ 설정에서 이름 선택</li>';
+    return;
+  }
+  dates = Object.keys(days()).sort();
+  if (!dates.length) { $('title').textContent = '시간표 없음'; $('list').innerHTML = ''; return; }
+  if (idx >= dates.length) idx = dates.length - 1;
+  weekMode ? renderWeek() : renderDay();
+  const at = new Date(new Date(data.at).getTime() + 9 * 3600e3);
+  $('upd').textContent = `컴시간 갱신 ${at.getUTCMonth() + 1}/${at.getUTCDate()} ${String(at.getUTCHours()).padStart(2, '0')}:${String(at.getUTCMinutes()).padStart(2, '0')}` + (data._offline ? ' (오프라인)' : '');
+}
+
+function fillSetup() {
+  const names = Object.keys((data && data.teachers) || {}).sort((a, b) => a.localeCompare(b, 'ko'));
+  $('selT').innerHTML = names.map(n => `<option ${n === teacher ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  $('icsUrl').textContent = ICS + school + '/' + hex(teacher) + '.ics';
+}
+
+async function load() {
+  try {
+    const r = await fetch(DATA + school + '.json?_=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    data = await r.json();
+    try { localStorage.setItem('cw_data_' + school, JSON.stringify(data)); } catch (e) {}
+  } catch (e) {
+    const saved = localStorage.getItem('cw_data_' + school);
+    if (saved) { data = JSON.parse(saved); data._offline = true; }
+    else { $('title').textContent = '인터넷 연결을 확인해 주세요'; return; }
+  }
+  dates = Object.keys(days()).sort();
+  pickToday();
+  render();
+}
+
+$('prev').onclick = () => { if (idx > 0) { idx--; weekMode = false; render(); } };
+$('next').onclick = () => { if (idx < dates.length - 1) { idx++; weekMode = false; render(); } };
+$('today').onclick = () => { weekMode = false; pickToday(); render(); };
+$('week').onclick = () => { weekMode = !weekMode; render(); };
+$('openSetup').onclick = () => { fillSetup(); $('main').style.display = 'none'; $('setup').classList.add('show'); };
+$('selT').onchange = e => { teacher = e.target.value; localStorage.setItem('cw_t', teacher); fillSetup(); };
+$('closeSetup').onclick = () => { $('setup').classList.remove('show'); $('main').style.display = ''; dates = Object.keys(days()).sort(); pickToday(); weekMode = false; render(); };
+
+// 좌우로 밀어서 날짜 넘기기
+let sx = null;
+document.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (sx === null || weekMode || $('setup').classList.contains('show')) return;
+  const dx = e.changedTouches[0].clientX - sx; sx = null;
+  if (Math.abs(dx) > 50) (dx < 0 ? $('next') : $('prev')).click();
+});
+// 다시 화면을 켜면 새로 받기 (변경 수업 반영)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+setInterval(() => { if (!document.hidden && data && !weekMode) render(); }, 60e3);
+load();
+</script>
+</body>
+</html>
