@@ -1,0 +1,24 @@
+name: 캘린더 구독 파일 만들기
+# 체육플래너 저장소가 평일 07:00, 16:00(한국 시각)에 시간표를 받아 오므로
+# 그 뒤인 07:40, 08:40, 16:40, 17:40에 캘린더 파일을 새로 만든다 (GitHub 시각은 UTC라 9시간 뺌).
+on:
+  schedule:
+    - cron: '40 22,23 * * 0-4'
+    - cron: '40 7,8 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: ics
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/make_ics.py
+      - name: 바뀐 파일 올리기
+        run: |
+          git config user.name "comci-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ics
+          git diff --cached --quiet || (git commit -m "캘린더 파일 갱신" && git push)
