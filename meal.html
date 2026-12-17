@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>급식 워치</title>
+<style>
+  :root { --fg:#f2f2f2; --dim:#9a9a9a; --line:#2a2a2a; --acc:#ffb74d; --link:#4fc3f7; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { background:#000; color:var(--fg); font-family:-apple-system,"Samsung One","Noto Sans KR",sans-serif; }
+  body { font-size:max(14px, 5.2vw); line-height:1.25; padding:9vw 10vw 22vw; -webkit-tap-highlight-color:transparent; }
+  button, a.btn { font:inherit; color:inherit; background:#1c1c1c; border:0; border-radius:999px; text-decoration:none; display:inline-block; }
+  header { text-align:center; margin-bottom:2vw; }
+  #title { font-size:1.15em; font-weight:700; }
+  #sub { color:var(--dim); font-size:.72em; margin-top:.5vw; }
+  nav { display:flex; justify-content:center; gap:2vw; margin:2vw 0 2.5vw; }
+  nav button { min-width:13vw; padding:1.6vw 2.6vw; font-size:.82em; }
+  nav button.on { background:var(--acc); color:#000; font-weight:700; }
+  ul { list-style:none; }
+  li.dish { padding:2vw 1vw; border-bottom:1px solid var(--line); font-weight:700; text-align:center; }
+  li.dish small { display:block; font-weight:400; color:var(--dim); font-size:.62em; margin-top:.3vw; }
+  li.kind { text-align:center; color:var(--acc); font-size:.75em; font-weight:700; margin:3vw 0 .5vw; }
+  .none { text-align:center; color:var(--dim); padding:6vw 0; }
+  .kcal { text-align:center; color:var(--dim); font-size:.68em; margin-top:2vw; }
+  h3 { font-size:.8em; color:var(--acc); margin:4vw 0 1vw; text-align:center; }
+  li.wk { display:flex; gap:2vw; font-size:.78em; padding:1.4vw 0; border-bottom:1px solid var(--line); }
+  li.wk b { flex:none; width:12vw; white-space:nowrap; color:var(--dim); font-weight:400; }
+  li.wk span { flex:1; }
+  li.wk.today b { color:var(--acc); font-weight:700; }
+  .foot { text-align:center; color:var(--dim); font-size:.65em; margin-top:5vw; }
+  .foot .row { display:flex; justify-content:center; gap:2vw; margin-top:2vw; flex-wrap:wrap; }
+  .foot button, .foot a.btn { padding:1.4vw 4vw; font-size:1em; }
+  .foot button.on { background:#3a2a10; color:var(--acc); }
+</style>
+</head>
+<body>
+  <header><div id="title">불러오는 중…</div><div id="sub">북인천여자중학교</div></header>
+  <nav><button id="prev" aria-label="이전">◀</button><button id="today">오늘</button><button id="week">주간</button><button id="next" aria-label="다음">▶</button></nav>
+  <ul id="list"></ul>
+  <div class="foot">
+    <div id="upd"></div>
+    <div class="row"><button id="alg">알레르기 번호</button><a class="btn" href="./">📅 시간표</a></div>
+  </div>
+<script>
+// 나이스 교육정보 개방 포털 급식 API (인증키 없이 한 번에 5건까지 → 여러 쪽을 나눠 받음)
+const qs = new URLSearchParams(location.search);
+const OFC = qs.get('o') || 'E10', SCH = qs.get('m') || '7331215'; // 인천광역시교육청 / 북인천여자중학교
+const API = 'https://open.neis.go.kr/hub/mealServiceDietInfo';
+const WD = '일월화수목금토', KEY = 'mw_' + OFC + '_' + SCH;
+const $ = id => document.getElementById(id);
+
+let meals = {}, dates = [], idx = 0, mode = 'day', at = null, offline = false;
+let showAlg = localStorage.getItem('mw_alg') === '1';
+
+function kstNow() { return new Date(Date.now() + 9 * 3600e3); }
+function kstDate() { return kstNow().toISOString().slice(0, 10); }
+function ymd(d) { return d.replace(/-/g, ''); }
+function addDays(d, n) { return new Date(new Date(d + 'T00:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10); }
+function monOf(d) { const dt = new Date(d + 'T00:00:00Z'); return addDays(d, -((dt.getUTCDay() + 6) % 7)); }
+function label(d) { const dt = new Date(d + 'T00:00:00Z'); return `${dt.getUTCMonth() + 1}/${dt.getUTCDate()}(${WD[dt.getUTCDay()]})`; }
+function rel(d) {
+  const diff = Math.round((new Date(d + 'T00:00:00Z') - new Date(kstDate() + 'T00:00:00Z')) / 864e5);
+  return diff === 0 ? '오늘' : diff === 1 ? '내일' : diff === -1 ? '어제' : '';
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+// "햄모듬찌개 (1.2.5.6)" → { name:'햄모듬찌개', alg:'1.2.5.6' }
+function dishes(s) {
+  return String(s || '').split(/<br\s*\/?>/i).map(x => x.trim()).filter(Boolean).map(x => {
+    const m = /^(.*?)\s*\(([\d.\s]+)\)\s*$/.exec(x);
+    return m ? { name: m[1].trim(), alg: m[2].replace(/\s/g, '') } : { name: x, alg: '' };
+  });
+}
+
+async function page(from, to) {
+  const u = `${API}?Type=json&pIndex=1&pSize=5&ATPT_OFCDC_SC_CODE=${OFC}&SD_SCHUL_CODE=${SCH}&MLSV_FROM_YMD=${from}&MLSV_TO_YMD=${to}`;
+  const r = await fetch(u, { cache: 'no-store' });
+  if (!r.ok) throw new Error(r.status);
+  const j = await r.json();
+  if (!j.mealServiceDietInfo) { // INFO-200 = 해당 자료 없음
+    if (j.RESULT && j.RESULT.CODE === 'INFO-200') return { total: 0, rows: [] };
+    throw new Error(j.RESULT ? j.RESULT.MESSAGE : 'error');
+  }
+  return { total: j.mealServiceDietInfo[0].head[0].list_total_count, rows: j.mealServiceDietInfo[1].row || [] };
+}
+
+// 인증키 없이는 2쪽 이후를 안 줘서(늘 첫 5건) 한 주(월~금)씩 따로 받고,
+// 5건이 넘는 주(조식·석식이 있는 주)는 하루씩 다시 받음. 지난주 ~ 4주 뒤
+async function weekRows(mon) {
+  const w = await page(ymd(mon), ymd(addDays(mon, 6)));
+  if (w.total <= 5) return w.rows;
+  const days = await Promise.all([0, 1, 2, 3, 4, 5, 6].map(i => page(ymd(addDays(mon, i)), ymd(addDays(mon, i)))));
+  return days.flatMap(x => x.rows);
+}
+async function fetchMeals() {
+  const m0 = monOf(kstDate());
+  const weeks = await Promise.all([-1, 0, 1, 2, 3, 4].map(i => weekRows(addDays(m0, i * 7))));
+  const out = {};
+  weeks.forEach(rows => rows.forEach(r => {
+    const d = `${r.MLSV_YMD.slice(0, 4)}-${r.MLSV_YMD.slice(4, 6)}-${r.MLSV_YMD.slice(6, 8)}`;
+    (out[d] = out[d] || []).push({ k: r.MMEAL_SC_CODE, kn: r.MMEAL_SC_NM, menu: dishes(r.DDISH_NM), cal: r.CAL_INFO || '' });
+  }));
+  Object.values(out).forEach(a => a.sort((x, y) => x.k - y.k));
+  return out;
+}
+
+function pickToday() {
+  const t = kstDate();
+  idx = dates.findIndex(d => d >= t);
+  if (idx < 0) idx = dates.length - 1;
+}
+
+function dishHtml(m) {
+  return m.menu.map(x => `<li class="dish">${esc(x.name)}${showAlg && x.alg ? `<small>${esc(x.alg)}</small>` : ''}</li>`).join('');
+}
+
+function renderDay() {
+  const d = dates[idx], r = rel(d), list = meals[d] || [];
+  $('title').textContent = (r ? r + ' ' : '') + label(d);
+  const many = list.length > 1;
+  $('list').innerHTML = list.length ? list.map(m =>
+    (many ? `<li class="kind">${esc(m.kn)}</li>` : '') + dishHtml(m) +
+    (m.cal ? `<li class="kcal">${esc(m.cal.replace(/\s*Kcal/i, ' kcal'))}</li>` : '')
+  ).join('') : '<li class="none">급식 없음</li>';
+}
+
+function renderWeek() {
+  $('title').textContent = '주간 식단';
+  const today = kstDate(), tmon = monOf(today);
+  const base = monOf(dates[idx]);
+  let html = '', last = null;
+  dates.filter(d => d >= base && d < addDays(base, 14)).forEach(d => {
+    const mon = monOf(d);
+    if (mon !== last) { html += `<h3>${mon === tmon ? '이번 주' : mon > tmon ? (mon === addDays(tmon, 7) ? '다음 주' : label(mon) + ' 주') : '지난 주'}</h3>`; last = mon; }
+    const lunch = (meals[d].find(m => m.k === '2') || meals[d][0]).menu.map(x => x.name).join(', ');
+    html += `<li class="wk ${d === today ? 'today' : ''}" data-d="${d}"><b>${new Date(d + 'T00:00:00Z').getUTCDate()}(${WD[new Date(d + 'T00:00:00Z').getUTCDay()]})</b><span>${esc(lunch)}</span></li>`;
+  });
+  $('list').innerHTML = html || '<li class="none">급식 없음</li>';
+  $('list').querySelectorAll('li.wk').forEach(li => li.onclick = () => { idx = dates.indexOf(li.dataset.d); mode = 'day'; render(); });
+}
+
+function render() {
+  $('week').classList.toggle('on', mode === 'week');
+  $('alg').classList.toggle('on', showAlg);
+  if (!dates.length) { $('title').textContent = '급식 정보 없음'; $('list').innerHTML = '<li class="none">이 기간에 등록된 식단이 없어요</li>'; }
+  else (mode === 'week' ? renderWeek : renderDay)();
+  $('prev').style.opacity = idx <= 0 ? .3 : 1;
+  $('next').style.opacity = idx >= dates.length - 1 ? .3 : 1;
+  if (at) {
+    const a = new Date(at + 9 * 3600e3);
+    $('upd').textContent = `나이스 갱신 ${a.getUTCMonth() + 1}/${a.getUTCDate()} ${String(a.getUTCHours()).padStart(2, '0')}:${String(a.getUTCMinutes()).padStart(2, '0')}` + (offline ? ' (오프라인)' : '');
+  }
+}
+
+function step(dir) {
+  if (mode === 'week') {
+    // 한 주씩 이동
+    const target = addDays(monOf(dates[idx]), dir * 7);
+    let j = dir > 0 ? dates.findIndex(d => d >= target) : (() => { let k = -1; dates.forEach((d, i) => { if (d >= target && d < addDays(target, 7) && k < 0) k = i; }); return k; })();
+    if (j < 0) j = dir > 0 ? dates.length - 1 : 0;
+    idx = j;
+  } else {
+    idx = Math.max(0, Math.min(dates.length - 1, idx + dir));
+  }
+  render();
+}
+
+async function load(keepView) {
+  const cur = dates[idx];
+  try {
+    meals = await fetchMeals(); at = Date.now(); offline = false;
+    try { localStorage.setItem(KEY, JSON.stringify({ at, meals })); } catch (e) {}
+  } catch (e) {
+    const saved = localStorage.getItem(KEY);
+    if (saved) { const s = JSON.parse(saved); meals = s.meals; at = s.at; offline = true; }
+    else { $('title').textContent = '인터넷 연결을 확인해 주세요'; return; }
+  }
+  dates = Object.keys(meals).sort();
+  if (keepView && dates.includes(cur)) idx = dates.indexOf(cur); else pickToday();
+  render();
+}
+
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('today').onclick = () => { mode = 'day'; pickToday(); render(); };
+$('week').onclick = () => { mode = mode === 'week' ? 'day' : 'week'; render(); };
+$('alg').onclick = () => { showAlg = !showAlg; localStorage.setItem('mw_alg', showAlg ? '1' : '0'); render(); };
+
+let sx = null;
+document.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (sx === null) return;
+  const dx = e.changedTouches[0].clientX - sx; sx = null;
+  if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1);
+});
+// 화면을 다시 켰을 때 30분 넘었으면 새로 받기
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (!at || Date.now() - at > 30 * 60e3)) load(true); });
+
+// 저장된 식단을 먼저 보여주고, 새로 받아오기
+(() => { const s = localStorage.getItem(KEY); if (s) { const v = JSON.parse(s); meals = v.meals; at = v.at; offline = true; dates = Object.keys(meals).sort(); pickToday(); render(); } })();
+load(dates.length > 0);
+</script>
+</body>
+</html>
