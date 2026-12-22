@@ -49,6 +49,7 @@
   .grid button.mine { background:var(--acc); color:#000; font-weight:700; }
   .grid button.cur { outline:2px solid var(--oth); }
   .grid button.off { color:#555; }
+  .grid button { font-weight:700; }
   .foot { text-align:center; color:var(--dim); font-size:.65em; margin-top:5vw; }
   .foot button { margin-top:2vw; padding:1.4vw 4vw; font-size:1em; }
   #setup { display:none; }
@@ -63,7 +64,7 @@
 <div id="main">
   <header><div id="title">불러오는 중…</div><div id="sub"></div><button id="back">↩ 내 시간표</button></header>
   <nav><button id="prev" aria-label="이전">◀</button><button id="today">오늘</button><button id="week">2주</button><button id="next" aria-label="다음">▶</button></nav>
-  <nav class="row2"><button id="pick">👥 선생님</button><button id="nowBtn">⏱ 지금</button></nav>
+  <nav class="row2"><button id="pick">👥 선생님</button><button id="nowBtn">⏱ 지금</button><button id="clsBtn">🏫 반</button></nav>
   <ul id="list"></ul>
   <div class="foot"><div id="upd"></div><button id="openSetup">⚙ 설정</button> <button onclick="location.href='meal.html'">🍚 급식</button></div>
 </div>
@@ -89,8 +90,10 @@ let teacher = qs.get('t') || localStorage.getItem('cw_t') || '권기*';
 localStorage.setItem('cw_s', school); localStorage.setItem('cw_t', teacher);
 
 // who = 지금 보고 있는 선생님 (저장 안 함: 다시 열면 항상 내 시간표)
-// mode = day(하루) | week(2주) | pick(선생님 고르기) | now(이 교시 전체)
-let data = null, dates = [], idx = 0, mode = 'day', who = teacher, np = '1';
+// vc = 보고 있는 반 (예: '102' = 1학년 2반, null이면 선생님 시간표)
+// mode = day(하루) | week(2주) | pick(선생님 고르기) | cpick(반 고르기) | now(이 교시 전체)
+let data = null, dates = [], idx = 0, mode = 'day', who = teacher, np = '1', vc = null;
+let lastCls = localStorage.getItem('cw_c') || '';
 
 function kstNow() { return new Date(Date.now() + 9 * 3600e3); } // UTC 기준 함수로 읽으면 한국 시각
 function kstDate() { return kstNow().toISOString().slice(0, 10); }
@@ -112,6 +115,30 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<':
 function hex(s) { return Array.from(new TextEncoder().encode(s), b => b.toString(16).padStart(2, '0')).join(''); }
 function names() { return Object.keys((data && data.teachers) || {}).sort((a, b) => a.localeCompare(b, 'ko')); }
 function daysOf(n) { return (data && data.teachers[n] && data.teachers[n].days) || {}; }
+// 반별 시간표: 모든 선생님 시간표에서 그 반 수업을 모음 -> { 교시: { t:과목, c:바뀜, who:[선생님] } }
+function clsName(k) { return k[0] + '학년 ' + (+k.slice(1)) + '반'; }
+function classes() {
+  const s = new Set();
+  names().forEach(n => Object.values(daysOf(n)).forEach(day => Object.values(day).forEach(l => {
+    const m = /^(\d\d\d)\s/.exec(l.t || ''); if (m) s.add(m[1]);
+  })));
+  return [...s].sort();
+}
+function classDay(k, d) {
+  const out = {};
+  names().forEach(n => {
+    const day = daysOf(n)[d] || {};
+    Object.keys(day).forEach(p => {
+      const l = day[p], m = /^(\d\d\d)\s+(.*)$/.exec(l.t || '');
+      if (!m || m[1] !== k) return;
+      const o = out[p] || (out[p] = { t: '', c: 0, who: [] });
+      if (!o.t.split('/').includes(m[2])) o.t = o.t ? o.t + '/' + m[2] : m[2];
+      if (l.c) o.c = 1;
+      o.who.push(n);
+    });
+  });
+  return out;
+}
 function allDates() {
   const s = new Set();
   names().forEach(n => Object.keys(daysOf(n)).forEach(d => s.add(d)));
@@ -132,8 +159,8 @@ function curPeriod() {
 }
 function header(title) {
   $('title').textContent = title;
-  const other = who !== teacher;
-  $('sub').textContent = who + ' 선생님';
+  const other = !!vc || who !== teacher;
+  $('sub').textContent = vc ? '🏫 ' + clsName(vc) : who + ' 선생님';
   $('sub').className = other ? 'other' : '';
   $('back').classList.toggle('show', other);
 }
@@ -141,7 +168,7 @@ function header(title) {
 function renderDay() {
   const d = dates[idx], r = rel(d);
   header((r ? r + ' ' : '') + label(d));
-  const ls = daysOf(who)[d] || {};
+  const ls = vc ? classDay(vc, d) : (daysOf(who)[d] || {});
   const ps = Object.keys(ls).sort((a, b) => a - b);
   const isToday = d === kstDate(), now = kstMin();
   let nowMarked = false;
@@ -153,6 +180,9 @@ function renderDay() {
       if (now >= e) k += ' done';
       else if (!nowMarked) { k += ' now'; nowMarked = true; } // 지금 수업이나 다음 수업
     }
+    if (vc) return `<li class="les ${k}"><span class="p">${esc(p)}</span>` + // 반별: 과목 크게, 옆에 선생님
+      `<span class="c">${esc(l.t)}<small>${esc(l.who.join(','))}</small><span class="t">${p}교시 ${st}</span></span>` +
+      (l.c ? '<span class="badge">변경</span>' : '') + '</li>';
     return `<li class="les ${k}"><span class="p">${esc(p)}</span>` +
       `<span class="c">${esc(cls || subj)}${cls ? `<small>${esc(subj)}</small>` : ''}<span class="t">${p}교시 ${st}</span></span>` +
       (l.c ? '<span class="badge">변경</span>' : '') + '</li>';
@@ -168,10 +198,10 @@ function renderWeek() {
   dates.forEach(d => {
     const dt = new Date(d + 'T00:00:00Z'), mon = monOf(d);
     if (mon !== lastWeek) { html += `<h3>${mon === tmon ? '이번 주' : mon > tmon ? '다음 주' : '지난 주'}</h3>`; lastWeek = mon; }
-    const ls = daysOf(who)[d] || {};
+    const ls = vc ? classDay(vc, d) : (daysOf(who)[d] || {});
     const items = Object.keys(ls).sort((a, b) => a - b).map(p => {
       const { cls, subj } = parse(ls[p].t);
-      const txt = `${p}:${cls || subj}${cls && subj !== '체육' ? ' ' + subj : ''}`;
+      const txt = vc ? `${p}:${ls[p].t}` : `${p}:${cls || subj}${cls && subj !== '체육' ? ' ' + subj : ''}`;
       return ls[p].c ? `<span class="chg">${esc(txt)}</span>` : esc(txt);
     });
     html += `<li class="wk ${d === today ? 'today' : ''}" data-d="${d}"><b>${dt.getUTCDate()}(${WD[dt.getUTCDay()]})</b><span>${items.join(' · ') || '-'}</span></li>`;
@@ -190,7 +220,25 @@ function renderPick() {
     const has = Object.keys(daysOf(n)[d] || {}).length > 0;
     return `<button data-n="${esc(n)}" class="${n === teacher ? 'mine' : ''} ${n === who ? 'cur' : ''} ${has ? '' : 'off'}">${esc(n.replace(/\*$/, ''))}</button>`;
   }).join('') + '</div></li>';
-  $('list').querySelectorAll('button[data-n]').forEach(b => b.onclick = () => { who = b.dataset.n; mode = 'day'; render(); });
+  $('list').querySelectorAll('button[data-n]').forEach(b => b.onclick = () => { who = b.dataset.n; vc = null; mode = 'day'; render(); });
+}
+
+// 반 고르기: 학년별 반 버튼 (마지막에 본 반은 보라 테두리)
+function renderClsPick() {
+  const d = dates[idx];
+  $('title').textContent = '어느 반?';
+  $('sub').textContent = (rel(d) || '') + ' ' + label(d); $('sub').className = '';
+  $('back').classList.remove('show');
+  let html = '', g = '';
+  classes().forEach(k => {
+    if (k[0] !== g) { if (g) html += '</div></li>'; g = k[0]; html += `<li><h3>${g}학년</h3><div class="grid">`; }
+    html += `<button data-c="${k}" class="${k === lastCls ? 'cur' : ''}">${k[0]}-${+k.slice(1)}</button>`;
+  });
+  if (g) html += '</div></li>';
+  $('list').innerHTML = html || '<li class="none">반 정보 없음</li>';
+  $('list').querySelectorAll('button[data-c]').forEach(b => b.onclick = () => {
+    vc = lastCls = b.dataset.c; localStorage.setItem('cw_c', vc); mode = 'day'; render();
+  });
 }
 
 // 지금 이 교시: 누가 어느 반에서 수업 중인지 (반 순서)
@@ -208,7 +256,7 @@ function renderNow() {
     `<span class="c">${esc(r.cls || r.subj)}${r.cls ? `<small>${esc(r.subj)}</small>` : ''}</span>` +
     (r.l.c ? '<span class="badge">변경</span>' : '') + `<span class="who">${esc(r.n)}</span></li>`
   ).join('') : '<li class="none">이 교시 수업 없음</li>';
-  $('list').querySelectorAll('li[data-n]').forEach(li => li.onclick = () => { who = li.dataset.n; mode = 'day'; render(); });
+  $('list').querySelectorAll('li[data-n]').forEach(li => li.onclick = () => { who = li.dataset.n; vc = null; mode = 'day'; render(); });
 }
 
 function render() {
@@ -216,10 +264,11 @@ function render() {
   $('week').classList.toggle('on', mode === 'week');
   $('pick').classList.toggle('on', mode === 'pick');
   $('nowBtn').classList.toggle('on', mode === 'now');
+  $('clsBtn').classList.toggle('on', mode === 'cpick' || (!!vc && (mode === 'day' || mode === 'week')));
   if (!dates.length) { $('title').textContent = '시간표 없음'; $('list').innerHTML = ''; return; }
   if (idx >= dates.length) idx = dates.length - 1;
   if (!data.teachers[who]) who = data.teachers[teacher] ? teacher : names()[0];
-  ({ day: renderDay, week: renderWeek, pick: renderPick, now: renderNow })[mode]();
+  ({ day: renderDay, week: renderWeek, pick: renderPick, cpick: renderClsPick, now: renderNow })[mode]();
   // ◀ ▶: 지금 화면에서는 교시, 그 밖에는 날짜
   const atStart = mode === 'now' ? np === '1' && idx <= 0 : idx <= 0;
   const atEnd = mode === 'now' ? np === '8' && idx >= dates.length - 1 : idx >= dates.length - 1;
@@ -272,16 +321,17 @@ $('nowBtn').onclick = () => {
   if (mode === 'now') { mode = 'day'; } else { mode = 'now'; if (dates[idx] !== kstDate()) pickToday(); np = curPeriod(); }
   render();
 };
-$('back').onclick = () => { who = teacher; if (mode !== 'now') mode = 'day'; render(); };
+$('clsBtn').onclick = () => { mode = mode === 'cpick' ? 'day' : 'cpick'; render(); };
+$('back').onclick = () => { who = teacher; vc = null; if (mode !== 'now') mode = 'day'; render(); };
 $('openSetup').onclick = () => { fillSetup(); $('main').style.display = 'none'; $('setup').classList.add('show'); };
 $('selT').onchange = e => { teacher = e.target.value; localStorage.setItem('cw_t', teacher); fillSetup(); };
-$('closeSetup').onclick = () => { $('setup').classList.remove('show'); $('main').style.display = ''; who = teacher; mode = 'day'; pickToday(); render(); };
+$('closeSetup').onclick = () => { $('setup').classList.remove('show'); $('main').style.display = ''; who = teacher; vc = null; mode = 'day'; pickToday(); render(); };
 
 // 좌우로 밀기 = ◀ ▶
 let sx = null;
 document.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
 document.addEventListener('touchend', e => {
-  if (sx === null || mode === 'week' || mode === 'pick' || $('setup').classList.contains('show')) { sx = null; return; }
+  if (sx === null || mode === 'week' || mode === 'pick' || mode === 'cpick' || $('setup').classList.contains('show')) { sx = null; return; }
   const dx = e.changedTouches[0].clientX - sx; sx = null;
   if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1);
 });
